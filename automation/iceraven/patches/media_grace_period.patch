@@ -1,0 +1,96 @@
+diff --git a/components/feature/media/src/main/java/mozilla/components/feature/media/service/MediaSessionServiceDelegate.kt b/components/feature/media/src/main/java/mozilla/components/feature/media/service/MediaSessionServiceDelegate.kt
+index 5ed60f84..46144a59 100644
+--- a/components/feature/media/src/main/java/mozilla/components/feature/media/service/MediaSessionServiceDelegate.kt
++++ b/components/feature/media/src/main/java/mozilla/components/feature/media/service/MediaSessionServiceDelegate.kt
+@@ -19,8 +19,10 @@ import androidx.core.content.ContextCompat
+ import kotlin.coroutines.CoroutineContext
+ import kotlin.coroutines.EmptyCoroutineContext
+ import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.MainScope
+ import kotlinx.coroutines.cancel
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ import mozilla.components.browser.state.state.SessionState
+ import mozilla.components.browser.state.store.BrowserStore
+@@ -49,6 +51,10 @@ import mozilla.components.support.base.log.logger.Logger
+ import mozilla.components.support.utils.ext.registerReceiverCompat
+ import mozilla.components.support.utils.ext.stopForegroundCompat
+ 
++// Android's guidance: keep the media foreground service up to 10 minutes through transient pauses
++// such as ad breaks, autoplay and rebuffering.
++private const val FOREGROUND_GRACE_PERIOD_MS = 5 * 60 * 1000L
++
+ @VisibleForTesting
+ internal class BecomingNoisyReceiver(private val controller: MediaSession.Controller?) : BroadcastReceiver() {
+     override fun onReceive(context: Context?, intent: Intent) {
+@@ -108,6 +114,12 @@ internal class MediaSessionServiceDelegate(
+ 
+     @VisibleForTesting internal var isTransientAudioFocusLoss: Boolean = false
+ 
++    // A page-driven pause then play (autoplay of the next video, an ad break, a rebuffer) while the screen
++    // is off used to end the foreground service on pause and restart it from the background on play. On
++    // Android 17 a service started from the background has no WIU capability, so the system mutes the audio
++    // while the page keeps playing. Keeping the service for a grace period after a pause avoids the restart.
++    private var stopForegroundJob: Job? = null
++
+     // The tab and audio-session type that audio focus was last granted (or not needed) for while
+     // playing. Further updates for the same pair must not request again: after the system takes
+     // focus away, a page can keep reporting that it is playing, and requesting again would take
+@@ -178,6 +190,8 @@ internal class MediaSessionServiceDelegate(
+     override fun handleMediaPlaying(sessionState: SessionState) {
+         emitStatePlayFact()
+ 
++        cancelScheduledStopForeground()
++
+         updateMediaSession(sessionState)
+         registerBecomingNoisyListenerIfNeeded(sessionState)
+         controller = sessionState.mediaSessionState?.controller
+@@ -211,7 +225,7 @@ internal class MediaSessionServiceDelegate(
+         isTransientAudioFocusLoss = false
+         if (!wasTransientLoss) {
+             unregisterBecomingNoisyListenerIfNeeded()
+-            stopForeground()
++            scheduleStopForeground()
+         }
+ 
+         updateNotification(sessionState)
+@@ -222,6 +236,7 @@ internal class MediaSessionServiceDelegate(
+ 
+         updateMediaSession(sessionState)
+         unregisterBecomingNoisyListenerIfNeeded()
++        cancelScheduledStopForeground()
+         stopForeground()
+         // Playback has ended permanently; release audio focus so other apps can acquire it.
+         audioFocus.abandon()
+@@ -379,6 +394,22 @@ internal class MediaSessionServiceDelegate(
+         isForegroundService = false
+     }
+ 
++    @MainThread
++    private fun scheduleStopForeground() {
++        stopForegroundJob?.cancel()
++        stopForegroundJob =
++            notificationScope?.launch {
++                delay(FOREGROUND_GRACE_PERIOD_MS)
++                stopForeground()
++            }
++    }
++
++    @MainThread
++    private fun cancelScheduledStopForeground() {
++        stopForegroundJob?.cancel()
++        stopForegroundJob = null
++    }
++
+     @VisibleForTesting
+     internal fun registerBecomingNoisyListenerIfNeeded(state: SessionState) {
+         if (noisyAudioStreamReceiver != null) {
+@@ -410,6 +441,7 @@ internal class MediaSessionServiceDelegate(
+ 
+     @VisibleForTesting
+     internal fun shutdown() {
++        cancelScheduledStopForeground()
+         mediaSession.release()
+         resetFocusRequest()
+         // Explicitly cancel media notification.
