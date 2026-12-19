@@ -53,16 +53,18 @@ object QualitySession {
 fun pickQuality(activity: Activity, page: String) {
     val fallback = PlaylistBridge.playerUrl(page)
     val found = PlaylistBridge.streamsFor(page)
+    // Mirror hosts list the same file twice: same file name and size count as one video.
+    val shown = found.distinctBy { Uri.parse(it.url).lastPathSegment to it.size }
     when {
         // Several plain files: let the user pick (ads and previews load files too).
-        found.size > 1 && found.any { it.kind == "video" || it.kind == "audio" } -> {
-            val labels = found.map { s ->
+        shown.size > 1 && shown.any { it.kind == "video" || it.kind == "audio" } -> {
+            val labels = shown.map { s ->
                 val kind = when (s.kind) { "hls" -> "Stream (HLS)"; "dash" -> "Stream (DASH)"; "audio" -> "Audio file"; else -> "Video file" }
                 val name = Uri.parse(s.url).let { (it.host ?: "") + "/" + (it.lastPathSegment ?: "") }.take(46)
                 (if (s.size > 0) "$kind · ${sizeText(s.size)}" else kind) + "\n" + name
             }.toTypedArray()
             android.app.AlertDialog.Builder(activity).setTitle("Which video?")
-                .setItems(labels) { _, i -> readQualities(activity, page, (listOf(found[i].url) + found.map { it.url } + fallback).distinct()) }
+                .setItems(labels) { _, i -> readQualities(activity, page, (listOf(shown[i].url) + found.map { it.url } + fallback).distinct()) }
                 .setNegativeButton("Cancel", null).show()
         }
         // Playlists are tried in order: a one-time or protected master playlist (HTTP 403) falls through to the next one.
@@ -151,7 +153,7 @@ private fun QualityScreen(data: QualitySession.Data, onClose: () -> Unit) {
                 IconButton(onClick = onClose) { Icon(painterResource(iconsR.drawable.mozac_ic_back_24), "Back") }
                 Column(Modifier.weight(1f)) {
                     Text("Choose quality", style = MaterialTheme.typography.titleMedium)
-                    Text(info.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(PlaylistBridge.nameFor(data.page, data.pageUrl) ?: info.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             HorizontalDivider()

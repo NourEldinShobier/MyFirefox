@@ -16,14 +16,17 @@ import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Handler
+import android.util.Log
 import android.os.IBinder
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.widget.Toast
+import com.farimarwat.commons.UpdateChannel
 import com.farimarwat.commons.YoutubeDLRequest
 import com.farimarwat.library.YoutubeDL
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 /** AUDIO keeps the site's own stream (no re-encode); VOICE re-encodes to small mono Opus; MP3 is for old players. */
@@ -332,7 +335,28 @@ class MediaDownloads private constructor(private val app: Context) {
                 initState = 1
                 YoutubeDL.init(
                     app, true, false,
-                    { _ -> initState = 2; main.post { ready() } },
+                    { _ ->
+                        // yt-dlp ships old; fetch the latest release at most once a day, before the first download.
+                        runCatching {
+                            val prefs = app.getSharedPreferences("mediadl", Context.MODE_PRIVATE)
+                            val now = System.currentTimeMillis()
+                            if (now - prefs.getLong("ytdlp_upd", 0L) >= 24 * 60 * 60 * 1000L) {
+                                val old = YoutubeDL.version(app)
+                                Log.i("MediaDl", "yt-dlp version before update: $old")
+                                withTimeoutOrNull(60_000) {
+                                    YoutubeDL.updateYoutubeDL(
+                                        app, UpdateChannel.STABLE,
+                                        { s ->
+                                            Log.i("MediaDl", "yt-dlp update $s: $old -> ${YoutubeDL.version(app)}")
+                                            prefs.edit().putLong("ytdlp_upd", now).apply()
+                                        },
+                                        { e -> Log.w("MediaDl", "yt-dlp update failed", e) },
+                                    )
+                                }
+                            }
+                        }
+                        initState = 2; main.post { ready() }
+                    },
                     { e ->
                         initState = -1
                         initError = e.message ?: "unknown"
